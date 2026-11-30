@@ -4,12 +4,55 @@
 
 #include "cleo.h"
 #include "cleoaddon.h"
+#include <unordered_map>
 cleo_ifs_t* cleo = NULL;
 cleo_addon_ifs_t* cleoaddon = NULL;
 IBASS* BASS = NULL;
 
 static CSoundSystem soundsysLocal;
 CSoundSystem* soundsys = &soundsysLocal;
+
+// CLEO script variables store 32-bit values. Keep stable 32-bit handles there
+// instead of truncating native pointers on 64-bit builds.
+namespace
+{
+    std::unordered_map<uint32_t, CAudioStream*> g_audioStreamsByHandle;
+    uint32_t g_nextAudioStreamHandle = 1;
+
+    uint32_t RegisterAudioStream(CAudioStream* stream)
+    {
+        if(!stream) return 0;
+
+        const uint32_t firstCandidate = g_nextAudioStreamHandle;
+        do
+        {
+            const uint32_t candidate = g_nextAudioStreamHandle++;
+            if(g_nextAudioStreamHandle == 0) g_nextAudioStreamHandle = 1;
+
+            if(candidate != 0 && g_audioStreamsByHandle.emplace(candidate, stream).second)
+                return candidate;
+        }
+        while(g_nextAudioStreamHandle != firstCandidate);
+
+        return 0; // All non-zero 32-bit handles are in use.
+    }
+
+    CAudioStream* ResolveAudioStream(uint32_t handle)
+    {
+        const auto it = g_audioStreamsByHandle.find(handle);
+        return it != g_audioStreamsByHandle.end() ? it->second : nullptr;
+    }
+
+    void ForgetAudioStream(uint32_t handle)
+    {
+        g_audioStreamsByHandle.erase(handle);
+    }
+
+    void ClearAudioStreamHandles()
+    {
+        g_audioStreamsByHandle.clear();
+    }
+}
 
 CCamera *camera;
 bool* userPaused;
@@ -46,12 +89,14 @@ CLEO_Fn(LOAD_AUDIO_STREAM)
     }
 
     auto stream = soundsys->LoadStream(buf, false);
-    cleo->GetPointerToScriptVar(handle)->u = (uint32_t)stream;
-    cleoaddon->UpdateCompareFlag(handle, stream != NULL);
+    const uint32_t streamHandle = RegisterAudioStream(stream);
+    if(stream && streamHandle == 0) soundsys->UnloadStream(stream);
+    cleo->GetPointerToScriptVar(handle)->u = streamHandle;
+    cleoaddon->UpdateCompareFlag(handle, streamHandle != 0);
 }
 CLEO_Fn(SET_AUDIO_STREAM_STATE)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     int action = cleo->ReadParam(handle)->i;
     if(!stream)
     {
@@ -70,38 +115,40 @@ CLEO_Fn(SET_AUDIO_STREAM_STATE)
 }
 CLEO_Fn(REMOVE_AUDIO_STREAM)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    const uint32_t streamHandle = cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(streamHandle);
     if(!stream)
     {
-        logger->Error("[%04X] Trying to remove NULL audiostream", opcode);
+        logger->Error("[%04X] Trying to remove NULL or invalid audiostream", opcode);
         return;
     }
     soundsys->UnloadStream(stream);
+    ForgetAudioStream(streamHandle);
 }
 CLEO_Fn(GET_AUDIO_STREAM_LENGTH)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleo->GetPointerToScriptVar(handle)->i = stream ? stream->GetLength() : -1;
 }
 CLEO_Fn(GET_AUDIO_STREAM_STATE)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleo->GetPointerToScriptVar(handle)->i = stream ? stream->GetState() : -1;
 }
 CLEO_Fn(GET_AUDIO_STREAM_VOLUME)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleo->GetPointerToScriptVar(handle)->f = stream ? stream->GetVolume() : 0.0f;
 }
 CLEO_Fn(SET_AUDIO_STREAM_VOLUME)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     float volume = cleo->ReadParam(handle)->f;
     if(stream) stream->SetVolume(volume);
 }
 CLEO_Fn(SET_AUDIO_STREAM_LOOPED)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     bool loop = (cleo->ReadParam(handle)->i != 0);
     if(stream) stream->SetLooping(loop);
 }
@@ -116,12 +163,14 @@ CLEO_Fn(LOAD_3D_AUDIO_STREAM)
         ++i;
     }
     auto stream = soundsys->LoadStream(buf, true);
-    cleo->GetPointerToScriptVar(handle)->u = (uint32_t)stream;
-    cleoaddon->UpdateCompareFlag(handle, stream != NULL);
+    const uint32_t streamHandle = RegisterAudioStream(stream);
+    if(stream && streamHandle == 0) soundsys->UnloadStream(stream);
+    cleo->GetPointerToScriptVar(handle)->u = streamHandle;
+    cleoaddon->UpdateCompareFlag(handle, streamHandle != 0);
 }
 CLEO_Fn(SET_PLAY_3D_AUDIO_STREAM_AT_COORDS)
 {
-    C3DAudioStream* stream = (C3DAudioStream*)cleo->ReadParam(handle)->u;
+    C3DAudioStream* stream = static_cast<C3DAudioStream*>(ResolveAudioStream(cleo->ReadParam(handle)->u));
     float x = cleo->ReadParam(handle)->f;
     float y = cleo->ReadParam(handle)->f;
     float z = cleo->ReadParam(handle)->f;
@@ -129,19 +178,19 @@ CLEO_Fn(SET_PLAY_3D_AUDIO_STREAM_AT_COORDS)
 }
 CLEO_Fn(SET_PLAY_3D_AUDIO_STREAM_AT_OBJECT)
 {
-    C3DAudioStream* stream = (C3DAudioStream*)cleo->ReadParam(handle)->u;
+    C3DAudioStream* stream = static_cast<C3DAudioStream*>(ResolveAudioStream(cleo->ReadParam(handle)->u));
     uint32_t entityRef = cleo->ReadParam(handle)->u;
     if(stream) stream->Link(GetObjectFromRef(entityRef));
 }
 CLEO_Fn(SET_PLAY_3D_AUDIO_STREAM_AT_CHAR)
 {
-    C3DAudioStream* stream = (C3DAudioStream*)cleo->ReadParam(handle)->u;
+    C3DAudioStream* stream = static_cast<C3DAudioStream*>(ResolveAudioStream(cleo->ReadParam(handle)->u));
     uint32_t entityRef = cleo->ReadParam(handle)->u;
     if(stream) stream->Link(GetPedFromRef(entityRef));
 }
 CLEO_Fn(SET_PLAY_3D_AUDIO_STREAM_AT_CAR)
 {
-    C3DAudioStream* stream = (C3DAudioStream*)cleo->ReadParam(handle)->u;
+    C3DAudioStream* stream = static_cast<C3DAudioStream*>(ResolveAudioStream(cleo->ReadParam(handle)->u));
     uint32_t entityRef = cleo->ReadParam(handle)->u;
     if(stream) stream->Link(GetVehicleFromRef(entityRef));
 }
@@ -150,13 +199,13 @@ CLEO_Fn(SET_PLAY_3D_AUDIO_STREAM_AT_CAR)
 
 CLEO_Fn(IS_AUDIO_STREAM_PLAYING)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     int state = (stream) ? stream->GetState() : -1;
     cleoaddon->UpdateCompareFlag(handle, state == 1);
 }
 CLEO_Fn(GET_AUDIO_STREAM_DURATION)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
 
     float length = 0.0f;
     if (stream)
@@ -170,32 +219,32 @@ CLEO_Fn(GET_AUDIO_STREAM_DURATION)
 }
 CLEO_Fn(GET_AUDIO_STREAM_SPEED)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleo->GetPointerToScriptVar(handle)->f = stream ? stream->GetSpeed() : 0.0f;
 }
 CLEO_Fn(SET_AUDIO_STREAM_SPEED)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     float speed = cleo->ReadParam(handle)->f;
     if(stream) stream->SetSpeed(speed);
 }
 CLEO_Fn(SET_AUDIO_STREAM_VOLUME_WITH_TRANSITION)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     float volume = cleo->ReadParam(handle)->f;
     int time = cleo->ReadParam(handle)->i;
     if(stream) stream->SetVolume(volume, 0.001f * time);
 }
 CLEO_Fn(SET_AUDIO_STREAM_SPEED_WITH_TRANSITION)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     float speed = cleo->ReadParam(handle)->f;
     int time = cleo->ReadParam(handle)->i;
     if(stream) stream->SetSpeed(speed, 0.001f * time);
 }
 CLEO_Fn(SET_AUDIO_STREAM_SOURCE_SIZE)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     float radius = cleo->ReadParam(handle)->f;
     if(stream)
     {
@@ -218,29 +267,29 @@ CLEO_Fn(SET_AUDIO_STREAM_SOURCE_SIZE)
 }
 CLEO_Fn(GET_AUDIO_STREAM_PROGRESS)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleo->GetPointerToScriptVar(handle)->f = stream ? stream->GetProgress() : 0.0f;
 }
 CLEO_Fn(SET_AUDIO_STREAM_PROGRESS)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     float progress = cleo->ReadParam(handle)->f;
     if(stream) stream->SetProgress(progress);
 }
 CLEO_Fn(GET_AUDIO_STREAM_TYPE)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleo->GetPointerToScriptVar(handle)->i = stream ? stream->GetType() : eStreamType::None;
 }
 CLEO_Fn(SET_AUDIO_STREAM_TYPE)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     int newtype = cleo->ReadParam(handle)->i;
     if(stream) stream->SetType(newtype);
 }
 CLEO_Fn(GET_AUDIO_STREAM_PROGRESS_SECONDS)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     float progress = 0.0f;
     if(stream)
     {
@@ -250,7 +299,7 @@ CLEO_Fn(GET_AUDIO_STREAM_PROGRESS_SECONDS)
 }
 CLEO_Fn(SET_AUDIO_STREAM_PROGRESS_SECONDS)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     float progress = cleo->ReadParam(handle)->f;
     if(stream)
     {
@@ -263,23 +312,23 @@ CLEO_Fn(SET_AUDIO_STREAM_PROGRESS_SECONDS)
 }
 CLEO_Fn(GET_STREAM_TAKING_GAME_SPEED)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleoaddon->UpdateCompareFlag(handle, stream && stream->IsTakingGameSpeedIntoAccount());
 }
 CLEO_Fn(SET_STREAM_TAKING_GAME_SPEED)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     bool takeIt = cleo->ReadParam(handle)->i;
     if(stream) stream->SetTakeGameSpeedIntoAccount(takeIt);
 }
 CLEO_Fn(IS_AUDIO_STREAM_IN_3D)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleoaddon->UpdateCompareFlag(handle, stream && stream->Is3DSource());
 }
 CLEO_Fn(GET_AUDIO_STREAM_POSITION)
 {
-    C3DAudioStream* stream = (C3DAudioStream*)cleo->ReadParam(handle)->u;
+    C3DAudioStream* stream = static_cast<C3DAudioStream*>(ResolveAudioStream(cleo->ReadParam(handle)->u));
     if(stream && stream->Is3DSource())
     {
         CVector pos = stream->GetPosition();
@@ -296,22 +345,22 @@ CLEO_Fn(GET_AUDIO_STREAM_POSITION)
 }
 CLEO_Fn(IS_AUDIO_STREAM_LINKED)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleoaddon->UpdateCompareFlag(handle, stream && stream->Is3DSource() && stream->IsLinked());
 }
 CLEO_Fn(IS_AUDIO_STREAM_VALID)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleoaddon->UpdateCompareFlag(handle, stream && soundsys->IsStreamInList(stream));
 }
 CLEO_Fn(GET_STREAM_DOPPLER_EFFECT)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     cleoaddon->UpdateCompareFlag(handle, stream && stream->GetDopplerEffect());
 }
 CLEO_Fn(SET_STREAM_DOPPLER_EFFECT)
 {
-    CAudioStream* stream = (CAudioStream*)cleo->ReadParam(handle)->u;
+    CAudioStream* stream = ResolveAudioStream(cleo->ReadParam(handle)->u);
     bool takeIt = cleo->ReadParam(handle)->i;
     if(stream) stream->SetDopplerEffect(takeIt);
 }
@@ -327,16 +376,19 @@ DECL_HOOKv(GameShutdown)
 {
     GameShutdown();
     soundsys->UnloadAllStreams();
+    ClearAudioStreamHandles();
 }
 DECL_HOOKv(GameShutdownEngine)
 {
     GameShutdownEngine();
     soundsys->UnloadAllStreams();
+    ClearAudioStreamHandles();
 }
 DECL_HOOKv(GameRestart)
 {
     GameRestart();
     soundsys->UnloadAllStreams();
+    ClearAudioStreamHandles();
 }
 DECL_HOOK(void*, UpdateGameLogic, uintptr_t a1)
 {

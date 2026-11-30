@@ -444,6 +444,14 @@ float GetMusicVolume()
 extern "C" void OnModLoad()
 {
     logger->SetTag("[CLEO] AudioStreams");
+#if defined(__aarch64__)
+    // The current game-version checks, hook RVAs, and CPlaceable layouts were
+    // only mapped for the supported 32-bit GTA:SA/VC binaries. Do not install
+    // those hooks into an unverified 64-bit game binary.
+    logger->Error("ARM64 build detected, but 64-bit GTA:SA/VC addresses and entity layouts are not mapped yet. Refusing to install game hooks.");
+    return;
+#endif
+
     if(!(cleo = (cleo_ifs_t*)GetInterface("CLEO")))
     {
         logger->Error("Cannot start: CLEO interface is missing!");

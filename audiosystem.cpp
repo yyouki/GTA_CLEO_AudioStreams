@@ -126,11 +126,11 @@ inline bool CameraJustRestored()
 {
     if(nGameLoaded == 0) // GTA:SA
     {
-        return *(bool*)((int)camera + 0x1C);
+        return *reinterpret_cast<bool*>(reinterpret_cast<uintptr_t>(camera) + 0x1C);
     }
     else // GTA:VC ?
     {
-        return *(bool*)((int)camera + 0x4C);
+        return *reinterpret_cast<bool*>(reinterpret_cast<uintptr_t>(camera) + 0x4C);
     }
 }
 int updateFrames = 0, displayOrientation = 0;

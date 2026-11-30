@@ -1,3 +1,13 @@
+## Android ABI status
+
+The build workflow produces both `armeabi-v7a` and `arm64-v8a` shared libraries. The ARM64 output is currently a compile/packaging target, **not a runtime-supported release**:
+
+- The upstream `GTA_CLEOMod` dependency on branch `RUSJJ_CLEO_MOD` currently builds only `armeabi-v7a`; an ARM64-compatible CLEO runtime is required.
+- This plugin's game-version checks, hook RVAs, and entity-memory layouts are mapped only for the existing 32-bit GTA:SA 2.00 / GTA:VC 1.09 targets.
+- The ARM64 build deliberately refuses to install those unverified hooks. It must not be treated as a working 64-bit game mod until the CLEO dependency and 64-bit game mappings are ported and tested.
+
+The script-facing stream values are now opaque 32-bit handles mapped internally to native pointers, so storing stream references no longer truncates pointers on 64-bit builds.
+
 ### What is that?
 It's a port of CLEO4's Audio plugin.
 

@@ -2,54 +2,84 @@ name: AML Mod Compiler
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build ARM32 and ARM64
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    - name: Checkout repository...
-      uses: actions/checkout@v3
+      - name: Download AndroidModLoader mod template
+        run: |
+          curl --fail --location --retry 3 --retry-delay 2 \
+            https://github.com/RusJJ/AndroidModLoader/archive/refs/heads/main.zip \
+            --output AML_src.zip
+          unzip -q AML_src.zip
+          test -d AndroidModLoader-main/mod
+          mv AndroidModLoader-main/mod ./mod
 
-    - name: Download AndroidModLoader`s mod template...
-      uses: wei/wget@v1
-      with:
-        args: -O ./AML_src.zip https://github.com/RusJJ/AndroidModLoader/archive/refs/heads/main.zip
+      - name: Download CLEO and BASS headers
+        run: |
+          curl --fail --location --retry 3 --retry-delay 2 \
+            https://raw.githubusercontent.com/AndroidModLoader/GTA_CLEOMod/RUSJJ_CLEO_MOD/cleo.h \
+            --output ./cleo.h
+          curl --fail --location --retry 3 --retry-delay 2 \
+            https://raw.githubusercontent.com/AndroidModLoader/GTA_CLEOMod/RUSJJ_CLEO_MOD/cleoaddon.h \
+            --output ./cleoaddon.h
+          curl --fail --location --retry 3 --retry-delay 2 \
+            https://raw.githubusercontent.com/AndroidModLoader/BASSMod/main/ibass.h \
+            --output ./ibass.h
+          test -s ./cleo.h
+          test -s ./cleoaddon.h
+          test -s ./ibass.h
 
-    - name: Install AndroidModLoader`s mod template...
-      run: |
-        unzip ./AML_src.zip
-        mv ./AndroidModLoader-main/mod ./mod
+      - name: Install Android NDK r24
+        uses: nttld/setup-ndk@v1.2.0
+        with:
+          ndk-version: r24
+          local-cache: true
 
-    - name: Get CLEOMod...
-      uses: wei/wget@v1
-      with:
-        args: -O ./cleo.h https://github.com/AndroidModLoader/GTA_CLEOMod/raw/RUSJJ_CLEO_MOD/cleo.h
+      - name: Build ARM32 and ARM64 libraries
+        run: |
+          ndk-build NDK_PROJECT_PATH=. \
+            APP_BUILD_SCRIPT=./Android.mk \
+            NDK_APPLICATION_MK=./Application.mk \
+            NDK_DEBUG=0
 
-    - name: Get CLEOMod - Addon...
-      uses: wei/wget@v1
-      with:
-        args: -O ./cleoaddon.h https://github.com/AndroidModLoader/GTA_CLEOMod/raw/RUSJJ_CLEO_MOD/cleoaddon.h
+      - name: Verify output architectures
+        shell: bash
+        run: |
+          set -euo pipefail
 
-    - name: Get BASSMod...
-      uses: wei/wget@v1
-      with:
-        args: -O ./ibass.h https://raw.githubusercontent.com/AndroidModLoader/BASSMod/main/ibass.h
+          ARM32_LIB="libs/armeabi-v7a/libCLEO_AudioStreams.so"
+          ARM64_LIB="libs/arm64-v8a/libCLEO_AudioStreams.so"
 
-    - name: Install Android NDK (r24)...
-      uses: nttld/setup-ndk@v1.2.0
-      with:
-        ndk-version: r24
-        local-cache: true
+          test -s "$ARM32_LIB"
+          test -s "$ARM64_LIB"
 
-    - name: Build the code...
-      run: ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk
+          readelf -h "$ARM32_LIB" | grep -Eq 'Class:[[:space:]]+ELF32'
+          readelf -h "$ARM32_LIB" | grep -Eq 'Machine:[[:space:]]+ARM'
 
-    - name: Upload the mod!
-      uses: actions/upload-artifact@v4
-      with:
-        name: compiled-mod.zip
-        path: ./libs
+          readelf -h "$ARM64_LIB" | grep -Eq 'Class:[[:space:]]+ELF64'
+          readelf -h "$ARM64_LIB" | grep -Eq 'Machine:[[:space:]]+AArch64'
+
+          echo "Verified ARM32: $ARM32_LIB"
+          echo "Verified ARM64: $ARM64_LIB"
+
+      - name: Upload Android libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: cleo-audiostreams-android-libs
+          path: ./libs/
+          if-no-files-found: error
+          retention-days: 14
